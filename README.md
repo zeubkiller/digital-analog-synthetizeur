@@ -113,3 +113,84 @@ Dans **Visual Studio Code**, installez les extensions suivantes (sur votre hôte
 - **Potentiomètres :** `Tempo` (145–195 BPM), `Cutoff` (ouverture du filtre), `Reso` (résonance Acid), `Decay` (claquement de la basse), `Drive` (saturation).
 - **Boutons :** `Pattern` (change parmi les 3 morceaux), `Backing` (active/coupe le Kick et la mélodie).
 - **Écran OLED :** Affiche le morceau actif, l'état du backing, les valeurs des réglages en direct et un chenillard sur 16 pas.
+
+# Synthétiseur Hybride ESP32-C3 — Basse Analogique Modélisée & Séquenceur Happy Hardcore
+
+Ce projet implémente un synthétiseur bipiste temps réel sur **ESP32-C3 Super Mini** (RISC-V monocœur à 160 MHz, sans FPU matériel) développé sous **PlatformIO**.
+
+## 1. Philosophie du projet : « Code comme un circuit analogique »
+
+L'objectif principal de ce firmware est de **modéliser le comportement électrique de vrais modules analogiques** en logiciel, afin de pouvoir remplacer progressivement chaque bloc numérique par un circuit analogique physique (VCO, VCF, Enveloppe, VCA) sans réécrire l'architecture globale.
+
+### Principes de conception
+* **Câbles de patch (`patch_cables.h`) :** Tous les modules communiquent via des variables globales nommées `cable_*` qui représentent des signaux audio normalisés (`[-1.0f, +1.0f]`) ou des tensions de contrôle CV/Gate (`0.0f` à `1.0f`, `1V/Octave`, `bool` Gate).
+* **Condensateurs d'intégration (`*_Cap`) :** Les oscillateurs, enveloppes et filtres sont écrits sous forme d'équations de charge/décharge de condensateurs (`vco_Cap`, `env_Cap`, `vcf_Cap1`, `vcf_Cap2`) plutôt que par des formules mathématiques abstraites.
+* **Non-linéarités analogiques :** Les saturations utilisent un écrêtage doux (*soft-clipping* cubique) imitant le comportement des transistors/diodes plutôt qu'un écrêtage numérique dur.
+
+---
+
+## 2. Architecture des modules
+
+```text
++-----------------------------------------------------------------------+
+
+|                       BOUCLE PRINCIPALE (loop)                        |
+|  control_inputs.cpp : Lecture ADC (filtrée) + Soft-Takeover + Boutons |
++-----------------------------------+-----------------------------------+
+                                    | (Paramètres CV & Séquence)
+                                    v
++-----------------------------------------------------------------------+
+
+|                INTERRUPTION AUDIO @ 22 050 Hz (IRAM)                  |
+|                                                                       |
+|  1. sequencer.cpp                                                     |
+|     ├── Génère cable_Bass_Freq, cable_Bass_CV_Octave, cable_Bass_Gate |
+|     └── Génère cable_Backing_Out (Kick 4/4 + Lead PWM Happy Hardcore) |
+|                                                                       |
+|  2. analog_bass.cpp                                                   |
+|     ├── VCO (Saw + Sub-oscillateur /2 type CD4013) + Pitch Zap        |
+|     ├── Enveloppe AR (charge RC rapide + décroissance exponentielle)   |
+|     ├── VCF 2 pôles résonant (12 dB/oct) avec stabilisation douce     |
+|     └── VCA avec Drive et Soft-Clipping cubique -> cable_Bass_Final   |
+|                                                                       |
+|  3. Mixage & Sortie PWM (driver/ledc.h)                               |
+|     └── cable_Bass_Final + cable_Backing_Out -> PWM Haute Fréquence   |
++-----------------------------------------------------------------------+
+```
+
+---
+
+## 3. Contraintes temps réel sur ESP32-C3 (Règles d'or)
+
+L'ESP32-C3 possède un **seul cœur RISC-V à 160 MHz** et **aucune unité de calcul flottant matérielle (FPU)**. À une fréquence d'échantillonnage de **22 050,7 Hz** (timer 20 MHz / 907 ticks), chaque échantillon dispose d'un budget théorique total de **45,35 µs (~7 256 cycles CPU)** incluant le système (Wi-Fi/BLE/RTOS).
+
+### Règles strictes dans l'ISR (`onAudioTimer`)
+1. **Aucune fonction Arduino haut niveau dans l'ISR :** Ne jamais appeler `ledcWrite()`, `digitalWrite()`, `Serial.print()`, `millis()` ou `delay()` dans le timer. Utiliser uniquement les registres/HAL bas niveau (`driver/ledc.h`) garantis en IRAM.
+2. **Pas de mathématiques lourdes ni de `double` :** Aucune fonction `sin()`, `cos()`, `log()`, `exp()`, `pow()` ou `sqrt()`. Toujours suffixer les flottants par `f` (`1.0f`) pour éviter la promotion en `double` logiciel.
+3. **Remplacer les divisions par des multiplications :** Utiliser `kInvSampleRate` (`1.0f / SAMPLE_RATE`) stocké en `DRAM_ATTR`, et utiliser des masques bit-à-bit (`& 3`, `& 15`) pour les puissances de 2.
+4. **Lecture unique des variables `volatile` :** Copier les paramètres partagés avec `loop()` dans des variables locales `const` au début du tick audio, et toujours borner les index de tableaux (ex. `currentPattern`).
+
+---
+
+## 4. Feuille de route : Migration vers le vrai analogique
+
+Pour remplacer un module logiciel par un module matériel :
+1. **VCF Analogique (première étape recommandée) :** Sortir `cable_Bass_VCO` + `cable_Bass_Sub` vers le filtre externe, et envoyer `cable_Bass_Env` + `vcf_Cutoff` via PWM filtré (RC) pour piloter la fréquence de coupure du filtre réel.
+2. **VCO Analogique :** Utiliser `cable_Bass_CV_Octave` (via DAC externe 12 bits type MCP4725 ou PWM haute résolution filtré) pour piloter un VCO analogique 1V/Octave, et récupérer le signal audio sur une entrée ADC ou dans le mixeur analogique final.
+3. **Enveloppe & VCA Analogiques :** Utiliser `cable_Bass_Gate` sur une broche GPIO numérique (`HIGH`/`LOW`) pour déclencher un générateur d'enveloppe analogique réel.
+
+---
+
+## 5. Tests unitaires et benchmarks sans matériel (`native`)
+
+Le projet intègre une suite de tests unitaires et de performance exécutable directement sur PC via **PlatformIO** et le framework **Unity**, sans avoir besoin de brancher la carte ESP32-C3.
+
+### Lancer les tests
+```bash
+pio test -e native
+```
+
+### Ce que vérifient les tests
+* **Comportement fonctionnel :** Oscillateurs, division d'octave du sub, montée/descente de l'enveloppe, saturation douce, séquences CV/Gate, soft-takeover et anti-rebond des contrôles.
+* **Performance & Régressions :** Mesure sur 100 000 appels (moyenne et percentile 99,9 %) pour détecter immédiatement toute régression algorithmique ou opération coûteuse introduite dans les callbacks audio.
+* **Limite connue :** Les mesures `native` sur PC valident la complexité algorithmique, mais le temps réel exact doit toujours être validé sur la puce ESP32-C3 (vérification de l'IRAM et du budget CPU).

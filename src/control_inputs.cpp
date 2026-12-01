@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <cstdlib>
 #include "control_inputs.h"
 #include "patch_cables.h"
 #include "pins.h"
@@ -112,3 +113,27 @@ void readControlInputs()
   if (buttonPressed(in_Backing, backingButtonReading, backingButtonState, backingButtonChangedAt))
     backingEnabled = !backingEnabled;
 }
+
+#if defined(NATIVE_TESTING)
+void control_inputs_reset_state_for_test()
+{
+  for (uint8_t i = 0; i < 5; ++i)
+  {
+    potBaselines[i] = 0;
+    potControlsActive[i] = false;
+  }
+  patternButtonReading = HIGH;
+  patternButtonState = HIGH;
+  patternButtonChangedAt = 0;
+  backingButtonReading = HIGH;
+  backingButtonState = HIGH;
+  backingButtonChangedAt = 0;
+  in_Drive = 0;
+  in_Decay = 0;
+  in_Reso = 0;
+  in_Cutoff = 0;
+  in_Tempo = 0;
+  in_Pattern = HIGH;
+  in_Backing = HIGH;
+}
+#endif

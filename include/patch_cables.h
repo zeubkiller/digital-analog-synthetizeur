@@ -6,7 +6,12 @@ extern volatile float cable_Bass_Freq;
 extern volatile bool cable_Bass_Gate;
 extern volatile float cable_Backing_Out;
 
-// --- Signaux internes de la PARTIE B (Future Basse NE555 + LM358) ---
+// --- Points de patch de la basse, amplitudes normalisees dans [-1, +1] ---
+// VCO -> VCF mixer, sub-oscillateur -> VCF mixer, enveloppe -> VCA.
+extern volatile float cable_Bass_VCO;
+extern volatile float cable_Bass_Sub;
+extern volatile float cable_Bass_Env;
+extern volatile float cable_Bass_VCF;
 extern volatile float cable_Bass_Final;
 
 // --- Paramètres partagés entre l'interface (UI) et le moteur audio ---
