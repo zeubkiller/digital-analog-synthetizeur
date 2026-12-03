@@ -20,62 +20,87 @@ volatile bool scopeFrameReady = false;
 volatile ScopeCaptureState scopeCaptureState =
     ScopeCaptureState::WAITING_TRIGGER;
 
-namespace
+constexpr ledc_mode_t AUDIO_PWM_MODE = LEDC_LOW_SPEED_MODE;
+constexpr ledc_timer_t AUDIO_PWM_TIMER = LEDC_TIMER_0;
+constexpr ledc_channel_t AUDIO_PWM_CHANNEL = LEDC_CHANNEL_0;
+constexpr uint32_t AUDIO_PWM_FREQUENCY = 78125;
+constexpr uint32_t AUDIO_PWM_MAX_DUTY = 1023;
+constexpr uint8_t SCOPE_DECIMATION = 2;  // 128 points * 2 = 256 ticks (~23,2 ms à 11 025 Hz -> 1 cycle complet de sub)
+constexpr uint16_t SCOPE_GATE_DELAY = 5; // ~4,5 ms de délai après le Gate pour laisser passer le transitoire d'attaque
+
+uint8_t scopeSampleDivider = 0;
+uint16_t scopeGateDelayCounter = 0;
+bool scopeArmedByGate = false;
+bool previousBassGate = false;
+float previousSubOut = -1.0f;
+uint8_t scopeCaptureIndex = 0;
+
+void IRAM_ATTR updateScopeCapture(float currentSample)
 {
-  constexpr ledc_mode_t AUDIO_PWM_MODE = LEDC_LOW_SPEED_MODE;
-  constexpr ledc_timer_t AUDIO_PWM_TIMER = LEDC_TIMER_0;
-  constexpr ledc_channel_t AUDIO_PWM_CHANNEL = LEDC_CHANNEL_0;
-  constexpr uint32_t AUDIO_PWM_FREQUENCY = 78125;
-  constexpr uint32_t AUDIO_PWM_MAX_DUTY = 1023;
-  constexpr uint8_t SCOPE_DECIMATION = 2;
+  const bool currentGate = cable_Bass_Gate;
+  const float currentSub = cable_Bass_Sub;
 
-  uint8_t scopeSampleDivider = 0;
-  uint8_t scopeCaptureIndex = 0;
-  float previousScopeSample = 0.0f;
-
-  void IRAM_ATTR updateScopeCapture(float currentSample, float bassEnvelope)
+  // 1. Détection d'une nouvelle note (front montant du Gate)
+  if (currentGate && !previousBassGate)
   {
-    ++scopeSampleDivider;
-    if (scopeSampleDivider < SCOPE_DECIMATION)
-      return;
-    scopeSampleDivider = 0;
-
-    const ScopeCaptureState state = scopeCaptureState;
-    if (state == ScopeCaptureState::READY)
-    {
-      previousScopeSample = currentSample;
-      return;
-    }
-    if (state == ScopeCaptureState::WAITING_TRIGGER)
-    {
-      const bool risingZeroCrossing =
-          previousScopeSample <= 0.0f && currentSample > 0.0f;
-      if (risingZeroCrossing && bassEnvelope > 0.15f)
-      {
-        scopeCapture[0] = static_cast<int8_t>(currentSample * 127.0f);
-        scopeCaptureIndex = 1;
-        scopeCaptureState = ScopeCaptureState::CAPTURING;
-      }
-    }
-    else
-    {
-      scopeCapture[scopeCaptureIndex] =
-          static_cast<int8_t>(currentSample * 127.0f);
-      ++scopeCaptureIndex;
-      if (scopeCaptureIndex == 128)
-      {
-        scopeCaptureState = ScopeCaptureState::READY;
-        scopeFrameReady = true;
-      }
-    }
-
-    previousScopeSample = currentSample;
+    scopeGateDelayCounter = SCOPE_GATE_DELAY;
+    scopeArmedByGate = true;
   }
+  previousBassGate = currentGate;
+
+  // 2. Compte à rebours de 4,5 ms pour éviter le décalage vertical du tout début de note
+  if (scopeGateDelayCounter > 0)
+  {
+    --scopeGateDelayCounter;
+    previousSubOut = currentSub;
+    return;
+  }
+
+  // 3. Sous-échantillonnage (1 échantillon sur 2)
+  ++scopeSampleDivider;
+  if (scopeSampleDivider < SCOPE_DECIMATION)
+  {
+    previousSubOut = currentSub;
+    return;
+  }
+  scopeSampleDivider = 0;
+
+  const ScopeCaptureState state = scopeCaptureState;
+  if (state == ScopeCaptureState::READY)
+  {
+    previousSubOut = currentSub;
+    return;
+  }
+
+  if (state == ScopeCaptureState::WAITING_TRIGGER)
+  {
+    // Déclenchement propre sur le début d'un cycle du Sub-oscillateur (-1 -> +1)
+    const bool subRisingEdge = (previousSubOut <= 0.0f && currentSub > 0.0f);
+    if (scopeArmedByGate && subRisingEdge)
+    {
+      scopeCapture[0] = static_cast<int8_t>(currentSample * 127.0f);
+      scopeCaptureIndex = 1;
+      scopeCaptureState = ScopeCaptureState::CAPTURING;
+      scopeArmedByGate = false;
+    }
+  }
+  else // ScopeCaptureState::CAPTURING
+  {
+    scopeCapture[scopeCaptureIndex] = static_cast<int8_t>(currentSample * 127.0f);
+    ++scopeCaptureIndex;
+    if (scopeCaptureIndex == 128)
+    {
+      scopeCaptureState = ScopeCaptureState::READY;
+      scopeFrameReady = true;
+    }
+  }
+
+  previousSubOut = currentSub;
 }
 
 uint32_t IRAM_ATTR mixAudioToPwm(float bass, float backing)
 {
-  float mixed = (bass * 0.36f) + (backing * 0.56f);
+  float mixed = (bass * 0.66f) + (backing * 0.26f);
   if (mixed != mixed)
   {
     return 512;
@@ -107,9 +132,8 @@ uint32_t IRAM_ATTR processAudioSample()
   module_ESP32_SequencerAndBacking();
   module_AnalogBass_Simulation();
   const float bassSample = cable_Bass_Final;
-  const float bassEnvelope = cable_Bass_Env;
   const float backingSample = cable_Backing_Out;
-  updateScopeCapture(bassSample, bassEnvelope);
+  updateScopeCapture(bassSample);
   return mixAudioToPwm(bassSample, backingSample);
 }
 

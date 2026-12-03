@@ -6,117 +6,117 @@
 
 namespace
 {
-constexpr uint16_t ADC_MAX_VALUE = 4095;
-constexpr int POT_ACTIVATION_DELTA = 64;
-constexpr float POT_FILTER_ALPHA = 0.2f;
-constexpr unsigned long MIN_TEMPO_BPM = 100UL;
-constexpr unsigned long MAX_TEMPO_BPM = 190UL;
-constexpr unsigned long BUTTON_DEBOUNCE_MS = 30;
-constexpr unsigned long LONG_PRESS_MS = 600;
+  constexpr uint16_t ADC_MAX_VALUE = 4095;
+  constexpr int POT_ACTIVATION_DELTA = 30;
+  constexpr float POT_FILTER_ALPHA = 0.2f;
+  constexpr unsigned long MIN_TEMPO_BPM = 100UL;
+  constexpr unsigned long MAX_TEMPO_BPM = 190UL;
+  constexpr unsigned long BUTTON_DEBOUNCE_MS = 30;
+  constexpr unsigned long LONG_PRESS_MS = 600;
 
-const uint8_t potPins[] = {
-    POT_DRIVE,
-    POT_DECAY,
-    POT_RESO,
-    POT_CUTOFF,
-    POT_TEMPO};
+  const uint8_t potPins[] = {
+      POT_DRIVE,
+      POT_DECAY,
+      POT_RESO,
+      POT_CUTOFF,
+      POT_TEMPO};
 
-int potBaselines[5] = {};
-bool potControlsActive[5] = {};
-float filteredPotReadings[5] = {};
-bool potFiltersInitialized[5] = {};
+  int potBaselines[5] = {};
+  bool potControlsActive[5] = {};
+  float filteredPotReadings[5] = {};
+  bool potFiltersInitialized[5] = {};
 
-struct ButtonState
-{
-  int lastReading = HIGH;
-  int stableState = HIGH;
-  unsigned long changedAt = 0;
-  unsigned long pressedAt = 0;
-  bool longPressTriggered = false;
-};
-
-enum class ButtonEvent : uint8_t
-{
-  NONE,
-  SHORT_PRESS,
-  LONG_PRESS
-};
-
-ButtonState patternButton;
-ButtonState backingButton;
-
-bool potIsActive(uint8_t index, int reading)
-{
-  if (!potControlsActive[index])
+  struct ButtonState
   {
-    if (abs(reading - potBaselines[index]) < POT_ACTIVATION_DELTA)
-      return false;
+    int lastReading = HIGH;
+    int stableState = HIGH;
+    unsigned long changedAt = 0;
+    unsigned long pressedAt = 0;
+    bool longPressTriggered = false;
+  };
 
-    potControlsActive[index] = true;
+  enum class ButtonEvent : uint8_t
+  {
+    NONE,
+    SHORT_PRESS,
+    LONG_PRESS
+  };
+
+  ButtonState patternButton;
+  ButtonState backingButton;
+
+  bool potIsActive(uint8_t index, int reading)
+  {
+    if (!potControlsActive[index])
+    {
+      if (abs(reading - potBaselines[index]) < POT_ACTIVATION_DELTA)
+        return false;
+
+      potControlsActive[index] = true;
+    }
+
+    return true;
   }
 
-  return true;
-}
-
-float filterPotReading(uint8_t index, int reading)
-{
-  const float value = static_cast<float>(reading);
-  if (!potFiltersInitialized[index])
+  float filterPotReading(uint8_t index, int reading)
   {
-    filteredPotReadings[index] = value;
-    potFiltersInitialized[index] = true;
+    const float value = static_cast<float>(reading);
+    if (!potFiltersInitialized[index])
+    {
+      filteredPotReadings[index] = value;
+      potFiltersInitialized[index] = true;
+    }
+    else
+    {
+      filteredPotReadings[index] +=
+          POT_FILTER_ALPHA * (value - filteredPotReadings[index]);
+    }
+
+    return filteredPotReadings[index];
   }
-  else
-  {
-    filteredPotReadings[index] +=
-        POT_FILTER_ALPHA * (value - filteredPotReadings[index]);
-  }
 
-  return filteredPotReadings[index];
-}
-
-void initializeButton(ButtonState &button, int reading, unsigned long now)
-{
-  button.lastReading = reading;
-  button.stableState = reading;
-  button.changedAt = now;
-  button.pressedAt = reading == LOW ? now : 0;
-  button.longPressTriggered = false;
-}
-
-ButtonEvent updateButton(ButtonState &button, int reading, unsigned long now)
-{
-  if (reading != button.lastReading)
+  void initializeButton(ButtonState &button, int reading, unsigned long now)
   {
     button.lastReading = reading;
+    button.stableState = reading;
     button.changedAt = now;
+    button.pressedAt = reading == LOW ? now : 0;
+    button.longPressTriggered = false;
   }
 
-  if (button.lastReading != button.stableState &&
-      now - button.changedAt >= BUTTON_DEBOUNCE_MS)
+  ButtonEvent updateButton(ButtonState &button, int reading, unsigned long now)
   {
-    button.stableState = button.lastReading;
-    if (button.stableState == LOW)
+    if (reading != button.lastReading)
     {
-      button.pressedAt = button.changedAt;
-      button.longPressTriggered = false;
+      button.lastReading = reading;
+      button.changedAt = now;
     }
-    else if (!button.longPressTriggered &&
-             button.changedAt - button.pressedAt < LONG_PRESS_MS)
+
+    if (button.lastReading != button.stableState &&
+        now - button.changedAt >= BUTTON_DEBOUNCE_MS)
     {
-      return ButtonEvent::SHORT_PRESS;
+      button.stableState = button.lastReading;
+      if (button.stableState == LOW)
+      {
+        button.pressedAt = button.changedAt;
+        button.longPressTriggered = false;
+      }
+      else if (!button.longPressTriggered &&
+               button.changedAt - button.pressedAt < LONG_PRESS_MS)
+      {
+        return ButtonEvent::SHORT_PRESS;
+      }
     }
-  }
 
-  if (button.stableState == LOW && !button.longPressTriggered &&
-      now - button.pressedAt >= LONG_PRESS_MS)
-  {
-    button.longPressTriggered = true;
-    return ButtonEvent::LONG_PRESS;
-  }
+    if (button.stableState == LOW && !button.longPressTriggered &&
+        now - button.pressedAt >= LONG_PRESS_MS)
+    {
+      button.longPressTriggered = true;
+      return ButtonEvent::LONG_PRESS;
+    }
 
-  return ButtonEvent::NONE;
-}
+    return ButtonEvent::NONE;
+  }
 }
 
 int in_Drive = 0;
@@ -182,7 +182,7 @@ void readControlInputs()
   {
     const float cutoffReading = filterPotReading(3, in_Cutoff);
     const float normalizedCutoff = cutoffReading / ADC_MAX_VALUE;
-    vcf_Cutoff = 0.01f + (normalizedCutoff * normalizedCutoff) * 0.64f;
+    vcf_Cutoff = 0.01f + (normalizedCutoff * normalizedCutoff) * 0.82f;
   }
 
   if (potIsActive(4, in_Tempo))

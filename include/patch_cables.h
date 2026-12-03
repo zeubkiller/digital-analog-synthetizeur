@@ -38,7 +38,14 @@ extern volatile float supplyHeadroom;
 // VCO -> VCF mixer, sub-oscillateur -> VCF mixer, enveloppe -> VCA.
 extern volatile float cable_Bass_VCO;
 extern volatile float cable_Bass_Sub;
+extern volatile float cable_Bass_OscMix;
 extern volatile float cable_Bass_Env;
+extern volatile float cable_Bass_Punch;
+extern volatile float cable_Bass_FilterEnvelope;
+extern volatile float cable_Bass_PitchEnvelope;
+extern volatile float cable_Bass_Headroom;
+extern volatile uint8_t cable_Bass_ModeSnapshot;
+extern volatile bool cable_Bass_AccentSnapshot;
 extern volatile float cable_Bass_VCF;
 extern volatile float cable_Bass_Final;
 

@@ -41,6 +41,8 @@ DRAM_ATTR static const float noteFreqs[49] = {
 
 // A PWM + RC filter can drive a low-voltage relaxation VCO; a tune pot can
 // offset this linear frequency command. This is intentionally not 1 V/octave.
+//     {0, 0, 36, 36, 0, 0, 40, 40, 0, 0, 41, 41, 0, 0, 43, 40},
+
 DRAM_ATTR static const uint8_t bassPatterns[3][16] = {
     {0, 0, 36, 36, 0, 0, 40, 40, 0, 0, 41, 41, 0, 0, 43, 40},
     {31, 36, 31, 36, 35, 40, 35, 40, 36, 41, 36, 41, 38, 43, 38, 43},
