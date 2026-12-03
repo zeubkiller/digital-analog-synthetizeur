@@ -4,10 +4,20 @@
 
 DRAM_ATTR static const float kInvSampleRate =
     1.0f / static_cast<float>(SAMPLE_RATE);
+DRAM_ATTR static const float kPitchCvMinFrequency = 49.00f;
+DRAM_ATTR static const float kInvPitchCvFrequencyRange =
+    1.0f / (98.00f - kPitchCvMinFrequency);
 
 volatile float cable_Bass_Freq = 43.65f;
+volatile float cable_Bass_PitchCV = 0.0f;
 volatile bool cable_Bass_Gate = false;
 volatile float cable_Backing_Out = 0.0f;
+volatile float cable_Kick_Env = 0.0f;
+volatile bool patch_Bass_Solo = false;
+volatile uint8_t bassMode = BASS_MODE_PUNCH;
+volatile bool grooveEnabled = true;
+volatile bool cable_Bass_Accent = false;
+volatile bool cable_Bass_Slide = false;
 
 volatile int currentPattern = 0;
 volatile int currentStep = 0;
@@ -17,18 +27,34 @@ volatile unsigned long samplesPerStep = 1850;
 static unsigned long clockCounter = 0;
 static float kick_Phase = 0.0f, kick_Env = 0.0f;
 static float mel_Phase = 0.0f, mel_Env = 0.0f, mel_Freq = 261.63f;
+static float slideTargetFrequency = 43.65f;
+static float slideTargetPitchCv = 0.0f;
+static bool slideActive = false;
+static bool previousBassNoteValid = false;
 
 DRAM_ATTR static const float noteFreqs[49] = {
-    32.70, 34.65, 36.71, 38.89, 41.20, 43.65, 46.25, 49.00, 51.91, 55.00, 58.27, 61.74,
-    65.41, 69.30, 73.42, 77.78, 82.41, 87.31, 92.50, 98.00, 103.83, 110.00, 116.54, 123.47,
-    130.81, 138.59, 146.83, 155.56, 164.81, 174.61, 185.00, 196.00, 207.65, 220.00, 233.08, 246.94,
-    261.63, 277.18, 293.66, 311.13, 329.63, 349.23, 369.99, 392.00, 415.30, 440.00, 466.16, 493.88,
-    523.25};
+    32.70f, 34.65f, 36.71f, 38.89f, 41.20f, 43.65f, 46.25f, 49.00f, 51.91f, 55.00f, 58.27f, 61.74f,
+    65.41f, 69.30f, 73.42f, 77.78f, 82.41f, 87.31f, 92.50f, 98.00f, 103.83f, 110.00f, 116.54f, 123.47f,
+    130.81f, 138.59f, 146.83f, 155.56f, 164.81f, 174.61f, 185.00f, 196.00f, 207.65f, 220.00f, 233.08f, 246.94f,
+    261.63f, 277.18f, 293.66f, 311.13f, 329.63f, 349.23f, 369.99f, 392.00f, 415.30f, 440.00f, 466.16f, 493.88f,
+    523.25f};
 
+// A PWM + RC filter can drive a low-voltage relaxation VCO; a tune pot can
+// offset this linear frequency command. This is intentionally not 1 V/octave.
 DRAM_ATTR static const uint8_t bassPatterns[3][16] = {
-    {0, 0, 48, 48, 0, 0, 52, 52, 0, 0, 53, 53, 0, 0, 55, 52},
-    {36, 48, 36, 48, 40, 52, 40, 52, 41, 53, 41, 53, 43, 55, 43, 55},
-    {36, 36, 48, 36, 41, 41, 53, 41, 43, 43, 55, 43, 40, 40, 52, 43}};
+    {0, 0, 36, 36, 0, 0, 40, 40, 0, 0, 41, 41, 0, 0, 43, 40},
+    {31, 36, 31, 36, 35, 40, 35, 40, 36, 41, 36, 41, 38, 43, 38, 43},
+    {31, 31, 36, 31, 36, 36, 41, 36, 38, 38, 43, 38, 35, 35, 40, 38}};
+
+DRAM_ATTR static const uint8_t bassAccentPatterns[3][16] = {
+    {0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0},
+    {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0},
+    {1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0}};
+
+DRAM_ATTR static const uint8_t bassSlidePatterns[3][16] = {
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1},
+    {0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0}};
 
 DRAM_ATTR static const uint8_t melodyPatterns[3][16] = {
     {60, 0, 64, 0, 67, 0, 64, 67, 69, 0, 67, 0, 64, 0, 62, 0},
@@ -37,48 +63,139 @@ DRAM_ATTR static const uint8_t melodyPatterns[3][16] = {
 
 void IRAM_ATTR module_ESP32_SequencerAndBacking()
 {
+  const int pattern = currentPattern;
+  const int stepValue = currentStep;
+  const bool backingConfiguredEnabled = backingEnabled;
+  const bool soloBass = patch_Bass_Solo;
+  const bool groove = grooveEnabled;
+  const bool backingIsEnabled = backingConfiguredEnabled && !soloBass;
+  const unsigned long stepSamples = samplesPerStep;
+  const bool validPattern = pattern >= 0 && pattern < 3;
+  const uint8_t step = static_cast<uint8_t>(stepValue) & 15U;
+  const unsigned long gateWidth = stepSamples >> 1;
+
   clockCounter += 1;
-  if (clockCounter >= samplesPerStep)
+  if (clockCounter >= stepSamples)
   {
     clockCounter = 0;
 
-    uint8_t bNote = bassPatterns[currentPattern][currentStep];
-    if (bNote >= 24 && bNote <= 72)
+    if (validPattern)
     {
-      cable_Bass_Freq = noteFreqs[bNote - 24];
-      cable_Bass_Gate = true;
+      const uint8_t bNote = bassPatterns[pattern][step];
+      if (bNote >= 24 && bNote <= 72)
+      {
+        const float noteFrequency = noteFreqs[bNote - 24];
+        const bool slideStep = groove && bassSlidePatterns[pattern][step] != 0;
+        cable_Bass_Accent =
+            groove && bassAccentPatterns[pattern][step] != 0;
+        cable_Bass_Slide = slideStep;
+        if (slideStep && previousBassNoteValid)
+        {
+          slideTargetFrequency = noteFrequency;
+          float pitchCv =
+              (noteFrequency - kPitchCvMinFrequency) * kInvPitchCvFrequencyRange;
+          if (pitchCv < 0.0f)
+            pitchCv = 0.0f;
+          else if (pitchCv > 1.0f)
+            pitchCv = 1.0f;
+          slideTargetPitchCv = pitchCv;
+          slideActive = true;
+        }
+        else
+        {
+          cable_Bass_Freq = noteFrequency;
+          slideTargetFrequency = noteFrequency;
+          float pitchCv =
+              (noteFrequency - kPitchCvMinFrequency) * kInvPitchCvFrequencyRange;
+          if (pitchCv < 0.0f)
+            pitchCv = 0.0f;
+          else if (pitchCv > 1.0f)
+            pitchCv = 1.0f;
+          cable_Bass_PitchCV = pitchCv;
+          slideTargetPitchCv = pitchCv;
+          slideActive = false;
+        }
+        previousBassNoteValid = true;
+        cable_Bass_Gate = true;
+      }
+      else
+      {
+        cable_Bass_Gate = false;
+        cable_Bass_Accent = false;
+        cable_Bass_Slide = false;
+        slideActive = false;
+        previousBassNoteValid = false;
+      }
+
+      if (backingIsEnabled)
+      {
+        if ((step & 3U) == 0)
+        {
+          kick_Env = 1.0f;
+          kick_Phase = 0.0f;
+        }
+        const uint8_t mNote = melodyPatterns[pattern][step];
+        if (mNote >= 24 && mNote <= 72)
+        {
+          mel_Freq = noteFreqs[mNote - 24];
+          mel_Env = 1.0f;
+        }
+      }
     }
     else
     {
       cable_Bass_Gate = false;
+      cable_Bass_Accent = false;
+      cable_Bass_Slide = false;
+      slideActive = false;
+      previousBassNoteValid = false;
     }
-
-    if (backingEnabled)
-    {
-      if (currentStep % 4 == 0)
-      {
-        kick_Env = 1.0f;
-        kick_Phase = 0.0f;
-      }
-      uint8_t mNote = melodyPatterns[currentPattern][currentStep];
-      if (mNote >= 24 && mNote <= 72)
-      {
-        mel_Freq = noteFreqs[mNote - 24];
-        mel_Env = 1.0f;
-      }
-    }
-    currentStep = (currentStep + 1) % 16;
+    currentStep = (step + 1U) & 15U;
   }
   else
   {
-    if (clockCounter > 120)
+    if (clockCounter >= gateWidth)
       cable_Bass_Gate = false;
+  }
+
+  if (!validPattern)
+  {
+    cable_Bass_Gate = false;
+    cable_Bass_Accent = false;
+    cable_Bass_Slide = false;
+    slideActive = false;
+    previousBassNoteValid = false;
+  }
+
+  if (!groove)
+  {
+    cable_Bass_Accent = false;
+    cable_Bass_Slide = false;
+    slideActive = false;
+  }
+  else if (slideActive)
+  {
+    const float currentFrequency = cable_Bass_Freq;
+    const float frequencyDelta = slideTargetFrequency - currentFrequency;
+    if (frequencyDelta > -0.05f && frequencyDelta < 0.05f)
+    {
+      cable_Bass_Freq = slideTargetFrequency;
+      cable_Bass_PitchCV = slideTargetPitchCv;
+      slideActive = false;
+    }
+    else
+    {
+      cable_Bass_Freq = currentFrequency + (frequencyDelta * 0.02f);
+      const float currentPitchCv = cable_Bass_PitchCV;
+      cable_Bass_PitchCV =
+          currentPitchCv + ((slideTargetPitchCv - currentPitchCv) * 0.02f);
+    }
   }
 
   float kickSound = 0.0f;
   float melSound = 0.0f;
 
-  if (backingEnabled)
+  if (backingIsEnabled)
   {
     kick_Env *= 0.9993f;
     if (kick_Env > 0.01f)
@@ -98,9 +215,15 @@ void IRAM_ATTR module_ESP32_SequencerAndBacking()
       if (mel_Phase >= 1.0f)
         mel_Phase -= 1.0f;
       float mWave = (mel_Phase < 0.35f) ? 1.0f : -1.0f;
-      melSound = mWave * mel_Env * 0.22f;
+      melSound = mWave * mel_Env * 0.32f;
     }
   }
+  else
+  {
+    kick_Env = 0.0f;
+    mel_Env = 0.0f;
+  }
+  cable_Kick_Env = kick_Env;
   cable_Backing_Out = kickSound + melSound;
 }
 
@@ -113,9 +236,20 @@ void sequencer_reset_state_for_test()
   mel_Phase = 0.0f;
   mel_Env = 0.0f;
   mel_Freq = 261.63f;
+  slideTargetFrequency = 43.65f;
+  slideTargetPitchCv = 0.0f;
+  slideActive = false;
+  previousBassNoteValid = false;
   cable_Bass_Freq = 43.65f;
+  cable_Bass_PitchCV = 0.0f;
   cable_Bass_Gate = false;
   cable_Backing_Out = 0.0f;
+  cable_Kick_Env = 0.0f;
+  patch_Bass_Solo = false;
+  bassMode = BASS_MODE_PUNCH;
+  grooveEnabled = true;
+  cable_Bass_Accent = false;
+  cable_Bass_Slide = false;
   currentPattern = 0;
   currentStep = 0;
   backingEnabled = true;

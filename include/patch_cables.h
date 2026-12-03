@@ -1,10 +1,38 @@
 #pragma once
 #include <Arduino.h>
 
+enum class ScopeCaptureState : uint8_t
+{
+  WAITING_TRIGGER,
+  CAPTURING,
+  READY
+};
+
+enum BassMode : uint8_t
+{
+  BASS_MODE_PUNCH = 0,
+  BASS_MODE_ACID = 1,
+  BASS_MODE_ORGAN = 2
+};
+
 // --- Signaux venant de la PARTIE A (ESP32 Séquenceur) ---
 extern volatile float cable_Bass_Freq;
+extern volatile float cable_Bass_PitchCV;
 extern volatile bool cable_Bass_Gate;
 extern volatile float cable_Backing_Out;
+extern volatile float cable_Kick_Env;
+extern volatile bool patch_Bass_Solo;
+extern volatile uint8_t bassMode;
+extern volatile bool grooveEnabled;
+extern volatile bool cable_Bass_Accent;
+extern volatile bool cable_Bass_Slide;
+extern volatile int8_t scopeCapture[128];
+extern volatile bool scopeFrameReady;
+extern volatile ScopeCaptureState scopeCaptureState;
+void acknowledgeScopeCapture();
+
+// Etat simule de la marge analogique relative: 1.0 = neuve, 0.85 = faible.
+extern volatile float supplyHeadroom;
 
 // --- Points de patch de la basse, amplitudes normalisees dans [-1, +1] ---
 // VCO -> VCF mixer, sub-oscillateur -> VCF mixer, enveloppe -> VCA.
@@ -24,3 +52,4 @@ extern volatile float vcf_Cutoff;
 extern volatile float vcf_Reso;
 extern volatile float env_Decay;
 extern volatile float vca_Drive;
+extern volatile float vca_Makeup;

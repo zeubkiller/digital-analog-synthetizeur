@@ -1,5 +1,8 @@
 #include <Arduino.h>
 #include <driver/ledc.h>
+#if defined(ARDUINO_ARCH_ESP32)
+#include <soc/ledc_reg.h>
+#endif
 
 #include "audio_output.h"
 #include "pins.h"
@@ -9,27 +12,70 @@
 #include "ui_display.h"
 #include "control_inputs.h"
 
-#if defined(ARDUINO_ARCH_ESP32) && \
-    (!defined(CONFIG_LEDC_CTRL_FUNC_IN_IRAM) || !CONFIG_LEDC_CTRL_FUNC_IN_IRAM)
-#warning "LEDC duty APIs are not in IRAM; cache-off ISR safety is not guaranteed"
-#endif
-
 static hw_timer_t *audioTimer = nullptr;
 volatile uint32_t debugPwmOut = 0;
 volatile uint32_t audioPwmErrorCount = 0;
+volatile int8_t scopeCapture[128] = {};
+volatile bool scopeFrameReady = false;
+volatile ScopeCaptureState scopeCaptureState =
+    ScopeCaptureState::WAITING_TRIGGER;
 
 namespace
 {
-constexpr ledc_mode_t AUDIO_PWM_MODE = LEDC_LOW_SPEED_MODE;
-constexpr ledc_timer_t AUDIO_PWM_TIMER = LEDC_TIMER_0;
-constexpr ledc_channel_t AUDIO_PWM_CHANNEL = LEDC_CHANNEL_0;
-constexpr uint32_t AUDIO_PWM_FREQUENCY = 78125;
-constexpr uint32_t AUDIO_PWM_MAX_DUTY = 1023;
+  constexpr ledc_mode_t AUDIO_PWM_MODE = LEDC_LOW_SPEED_MODE;
+  constexpr ledc_timer_t AUDIO_PWM_TIMER = LEDC_TIMER_0;
+  constexpr ledc_channel_t AUDIO_PWM_CHANNEL = LEDC_CHANNEL_0;
+  constexpr uint32_t AUDIO_PWM_FREQUENCY = 78125;
+  constexpr uint32_t AUDIO_PWM_MAX_DUTY = 1023;
+  constexpr uint8_t SCOPE_DECIMATION = 2;
+
+  uint8_t scopeSampleDivider = 0;
+  uint8_t scopeCaptureIndex = 0;
+  float previousScopeSample = 0.0f;
+
+  void IRAM_ATTR updateScopeCapture(float currentSample, float bassEnvelope)
+  {
+    ++scopeSampleDivider;
+    if (scopeSampleDivider < SCOPE_DECIMATION)
+      return;
+    scopeSampleDivider = 0;
+
+    const ScopeCaptureState state = scopeCaptureState;
+    if (state == ScopeCaptureState::READY)
+    {
+      previousScopeSample = currentSample;
+      return;
+    }
+    if (state == ScopeCaptureState::WAITING_TRIGGER)
+    {
+      const bool risingZeroCrossing =
+          previousScopeSample <= 0.0f && currentSample > 0.0f;
+      if (risingZeroCrossing && bassEnvelope > 0.15f)
+      {
+        scopeCapture[0] = static_cast<int8_t>(currentSample * 127.0f);
+        scopeCaptureIndex = 1;
+        scopeCaptureState = ScopeCaptureState::CAPTURING;
+      }
+    }
+    else
+    {
+      scopeCapture[scopeCaptureIndex] =
+          static_cast<int8_t>(currentSample * 127.0f);
+      ++scopeCaptureIndex;
+      if (scopeCaptureIndex == 128)
+      {
+        scopeCaptureState = ScopeCaptureState::READY;
+        scopeFrameReady = true;
+      }
+    }
+
+    previousScopeSample = currentSample;
+  }
 }
 
 uint32_t IRAM_ATTR mixAudioToPwm(float bass, float backing)
 {
-  float mixed = (bass * 0.45f) + (backing * 0.45f);
+  float mixed = (bass * 0.36f) + (backing * 0.56f);
   if (mixed != mixed)
   {
     return 512;
@@ -60,7 +106,22 @@ uint32_t IRAM_ATTR processAudioSample()
 {
   module_ESP32_SequencerAndBacking();
   module_AnalogBass_Simulation();
-  return mixAudioToPwm(cable_Bass_Final, cable_Backing_Out);
+  const float bassSample = cable_Bass_Final;
+  const float bassEnvelope = cable_Bass_Env;
+  const float backingSample = cable_Backing_Out;
+  updateScopeCapture(bassSample, bassEnvelope);
+  return mixAudioToPwm(bassSample, backingSample);
+}
+
+void acknowledgeScopeCapture()
+{
+  if (scopeCaptureState != ScopeCaptureState::READY)
+    return;
+
+  scopeFrameReady = false;
+  scopeCaptureIndex = 0;
+  scopeSampleDivider = 0;
+  scopeCaptureState = ScopeCaptureState::WAITING_TRIGGER;
 }
 
 void IRAM_ATTR onAudioTimer()
@@ -68,6 +129,12 @@ void IRAM_ATTR onAudioTimer()
   const uint32_t pwmOut = processAudioSample();
   debugPwmOut = pwmOut;
 
+#if defined(ARDUINO_ARCH_ESP32)
+  // Écriture directe dans les registres matériels Low-Speed du canal 0 de l'ESP32-C3.
+  REG_WRITE(LEDC_LSCH0_DUTY_REG, pwmOut << 4);
+  REG_SET_BIT(LEDC_LSCH0_CONF1_REG, LEDC_DUTY_START_LSCH0);
+  REG_SET_BIT(LEDC_LSCH0_CONF0_REG, LEDC_PARA_UP_LSCH0);
+#else
   if (ledc_set_duty(AUDIO_PWM_MODE, AUDIO_PWM_CHANNEL, pwmOut) != ESP_OK)
   {
     audioPwmErrorCount = audioPwmErrorCount + 1U;
@@ -77,6 +144,7 @@ void IRAM_ATTR onAudioTimer()
   {
     audioPwmErrorCount = audioPwmErrorCount + 1U;
   }
+#endif
 }
 
 static bool configureAudioPwm()
@@ -116,63 +184,85 @@ static bool configureAudioPwm()
 
 void setup()
 {
+  // pinMode(8, OUTPUT);
   audioPwmErrorCount = 0;
-  Serial.begin(115200);
-  delay(2000); // Temps pour la reconnexion USB VMware
-  Serial.println("1. Debut setup");
+  // Serial.begin(115200);
+  // delay(2000); // Temps pour la reconnexion USB VMware
+  // Serial.println("1. Debut setup");
 
   initUI();
-  Serial.println("2. UI OK");
+  // Serial.println("2. UI OK");
   initControlInputs();
-  Serial.println("3. Controls OK");
+  // Serial.println("3. Controls OK");
 
   if (!configureAudioPwm())
   {
     return;
   }
-  Serial.println("4. PWM 78.125 kHz / 10 bits OK");
+  // Serial.println("4. PWM 78.125 kHz / 10 bits OK");
 
-  // 20 MHz gives a 907-tick period, much closer to 22 050 Hz than 45 us.
+  // 20 MHz gives about 1814 timer ticks per sample at 11 025 Hz.
   audioTimer = timerBegin(20000000);
   if (audioTimer == nullptr)
   {
-    Serial.println("Erreur: impossible de creer le timer audio.");
+    // Serial.println("Erreur: impossible de creer le timer audio.");
     return;
   }
 
-  Serial.print("SAMPLE_RATE = ");
-  Serial.println(SAMPLE_RATE);
+  // Serial.print("SAMPLE_RATE = ");
+  // Serial.println(SAMPLE_RATE);
 
   timerAttachInterrupt(audioTimer, &onAudioTimer);
   timerAlarm(audioTimer, 20000000 / SAMPLE_RATE, true, 0);
-  Serial.println("5. Timer lance !");
+  // Serial.println("5. Timer lance !");
 }
 
 void loop()
 {
+  // digitalWrite(8, (millis() / 250) % 2);
   readControlInputs();
   updateControlsAndUI();
 
   // The bundled Arduino SDK has this option disabled; its LEDC calls must be
   // rebuilt with CONFIG_LEDC_CTRL_FUNC_IN_IRAM for cache-off ISR safety.
-  static unsigned long lastPrint = 0;
-  const unsigned long now = millis();
-  if (now - lastPrint >= 500)
-  {
-    lastPrint = now;
-    Serial.print("Valeur PWM Pin 7: ");
-    Serial.println(debugPwmOut);
-    Serial.print("Bass: ");
-    Serial.print(cable_Bass_Final);
-    Serial.print(" | Backing: ");
-    Serial.print(cable_Backing_Out);
-    Serial.print(" | PWM: ");
-    Serial.println(debugPwmOut);
-    if (audioPwmErrorCount != 0)
-    {
-      Serial.print("Erreurs LEDC ISR: ");
-      Serial.println(audioPwmErrorCount);
-    }
-  }
-  delay(10);
+  // static unsigned long lastPrint = 0;
+  // const unsigned long now = millis();
+  // if (now - lastPrint >= 500)
+  // {
+  //   lastPrint = now;
+  //   Serial.print("Valeur PWM Pin 7: ");
+  //   Serial.println(debugPwmOut);
+  //   Serial.print("Bass: ");
+  //   Serial.print(cable_Bass_Final);
+  //   Serial.print(" | Backing: ");
+  //   Serial.print(cable_Backing_Out);
+  //   Serial.print(" | PWM: ");
+  //   Serial.println(debugPwmOut);
+  //   Serial.print(" | in_Drive: ");
+  //   Serial.print(in_Drive);
+  //   if (audioPwmErrorCount != 0)
+  //   {
+  //     Serial.print("Erreurs LEDC ISR: ");
+  //     Serial.println(audioPwmErrorCount);
+  //   }
+  // }
+  // delay(10);
 }
+
+#if defined(NATIVE_TESTING)
+void scope_reset_state_for_test()
+{
+  for (uint8_t index = 0; index < 128; ++index)
+    scopeCapture[index] = 0;
+  scopeCaptureIndex = 0;
+  scopeSampleDivider = 0;
+  previousScopeSample = 0.0f;
+  scopeCaptureState = ScopeCaptureState::WAITING_TRIGGER;
+  scopeFrameReady = false;
+}
+
+void scope_capture_sample_for_test(float sample, float envelope)
+{
+  updateScopeCapture(sample, envelope);
+}
+#endif

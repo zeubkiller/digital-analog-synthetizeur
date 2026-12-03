@@ -15,9 +15,18 @@ extern bool beginResult;
 extern uint32_t beginCalls;
 extern uint8_t beginAddress;
 extern uint32_t displayCalls;
+extern uint32_t drawPixelCalls;
+extern uint32_t drawLineCalls;
 extern uint32_t drawRectCalls;
 extern uint32_t fillRectCalls;
 extern int lastFillX;
+extern int lastFillY;
+extern int lastFillWidth;
+extern int lastFillHeight;
+extern int lastLineX0;
+extern int lastLineY0;
+extern int lastLineX1;
+extern int lastLineY1;
 extern char text[512];
 extern uint32_t textLength;
 void reset();
@@ -49,10 +58,25 @@ public:
   {
     ++NativeDisplay::drawRectCalls;
   }
-  void fillRect(int16_t x, int16_t, int16_t, int16_t, uint16_t)
+  void drawPixel(int16_t, int16_t, uint16_t)
+  {
+    ++NativeDisplay::drawPixelCalls;
+  }
+  void drawLine(int16_t x0, int16_t y0, int16_t x1, int16_t y1, uint16_t)
+  {
+    ++NativeDisplay::drawLineCalls;
+    NativeDisplay::lastLineX0 = x0;
+    NativeDisplay::lastLineY0 = y0;
+    NativeDisplay::lastLineX1 = x1;
+    NativeDisplay::lastLineY1 = y1;
+  }
+  void fillRect(int16_t x, int16_t y, int16_t width, int16_t height, uint16_t)
   {
     ++NativeDisplay::fillRectCalls;
     NativeDisplay::lastFillX = x;
+    NativeDisplay::lastFillY = y;
+    NativeDisplay::lastFillWidth = width;
+    NativeDisplay::lastFillHeight = height;
   }
   void display()
   {

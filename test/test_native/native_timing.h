@@ -52,21 +52,21 @@ inline Results measure(Callback callback, std::uint32_t iterations) {
     if (elapsedNs > results.rawWorstNs)
       results.rawWorstNs = elapsedNs;
 
-    if (elapsedNs > overheadNs + kSchedulerNoiseThresholdNs) {
-      ++results.schedulerOutliers;
-    }
-
     const std::uint64_t callbackNs =
         elapsedNs > overheadNs ? elapsedNs - overheadNs : 0;
-    totalCallbackNs += callbackNs;
-    callbackSamples.push_back(callbackNs);
-    if (callbackNs > results.worstCallbackNs)
-      results.worstCallbackNs = callbackNs;
+    if (elapsedNs > overheadNs + kSchedulerNoiseThresholdNs) {
+      ++results.schedulerOutliers;
+    } else {
+      totalCallbackNs += callbackNs;
+      callbackSamples.push_back(callbackNs);
+      if (callbackNs > results.worstCallbackNs)
+        results.worstCallbackNs = callbackNs;
+    }
     ++results.sampleCount;
   }
 
-  if (results.sampleCount != 0) {
-    results.averageCallbackNs = totalCallbackNs / results.sampleCount;
+  if (!callbackSamples.empty()) {
+    results.averageCallbackNs = totalCallbackNs / callbackSamples.size();
     const std::size_t percentileIndex =
         (callbackSamples.size() * 999) / 1000;
     std::nth_element(callbackSamples.begin(),

@@ -24,9 +24,18 @@ bool beginResult = true;
 uint32_t beginCalls = 0;
 uint8_t beginAddress = 0;
 uint32_t displayCalls = 0;
+uint32_t drawPixelCalls = 0;
+uint32_t drawLineCalls = 0;
 uint32_t drawRectCalls = 0;
 uint32_t fillRectCalls = 0;
 int lastFillX = -1;
+int lastFillY = -1;
+int lastFillWidth = -1;
+int lastFillHeight = -1;
+int lastLineX0 = -1;
+int lastLineY0 = -1;
+int lastLineX1 = -1;
+int lastLineY1 = -1;
 char text[512] = {};
 uint32_t textLength = 0;
 
@@ -35,9 +44,18 @@ void reset() {
   beginCalls = 0;
   beginAddress = 0;
   displayCalls = 0;
+  drawPixelCalls = 0;
+  drawLineCalls = 0;
   drawRectCalls = 0;
   fillRectCalls = 0;
   lastFillX = -1;
+  lastFillY = -1;
+  lastFillWidth = -1;
+  lastFillHeight = -1;
+  lastLineX0 = -1;
+  lastLineY0 = -1;
+  lastLineX1 = -1;
+  lastLineY1 = -1;
   textLength = 0;
   text[0] = '\0';
 }
@@ -57,6 +75,7 @@ void append(const char *value) {
 namespace NativeArduino {
 int analogValues[64] = {};
 int digitalValues[64] = {};
+int pinModes[64] = {};
 unsigned long nowMs = 0;
 uint32_t lastPwmValue = 0;
 uint8_t lastPwmPin = 0;
@@ -88,6 +107,7 @@ void (*attachedTimerCallback)() = nullptr;
 void reset() {
   for (int& value : analogValues) value = 0;
   for (int& value : digitalValues) value = HIGH;
+  for (int& mode : pinModes) mode = -1;
   nowMs = 0;
   lastPwmValue = 0;
   lastPwmPin = 0;
@@ -121,7 +141,9 @@ void reset() {
 }
 }
 
-void pinMode(uint8_t, int) {}
+void pinMode(uint8_t pin, int mode) {
+  NativeArduino::pinModes[pin] = mode;
+}
 
 int analogRead(uint8_t pin) {
   return NativeArduino::analogValues[pin];

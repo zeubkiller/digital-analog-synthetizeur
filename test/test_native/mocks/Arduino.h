@@ -48,6 +48,7 @@ extern HardwareSerial Serial;
 namespace NativeArduino {
 extern int analogValues[64];
 extern int digitalValues[64];
+extern int pinModes[64];
 extern unsigned long nowMs;
 extern uint32_t lastPwmValue;
 extern uint8_t lastPwmPin;

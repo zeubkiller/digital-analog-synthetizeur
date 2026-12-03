@@ -194,3 +194,11 @@ pio test -e native
 * **Comportement fonctionnel :** Oscillateurs, division d'octave du sub, montée/descente de l'enveloppe, saturation douce, séquences CV/Gate, soft-takeover et anti-rebond des contrôles.
 * **Performance & Régressions :** Mesure sur 100 000 appels (moyenne et percentile 99,9 %) pour détecter immédiatement toute régression algorithmique ou opération coûteuse introduite dans les callbacks audio.
 * **Limite connue :** Les mesures `native` sur PC valident la complexité algorithmique, mais le temps réel exact doit toujours être validé sur la puce ESP32-C3 (vérification de l'IRAM et du budget CPU).
+
+## 7. Spécificités d'alimentation sur Piles AA (3,6 V – 4,5 V)
+
+Le synthétiseur est conçu pour fonctionner sur batterie (3 ou 4 piles AA) sans régulateur complexe, avec une tension d'alimentation qui varie naturellement entre ~4,5 V (piles neuves) et ~3,6 V (piles usagées) :
+* **Compatibilité ESP32-C3 :** Ne jamais brancher 4 piles AA (6 V à vide !) directement sur la broche 3.3V de l'ESP32-C3 Super Mini. Utiliser soit **3 piles AA (~4,5 V) sur la broche `5V` (VBUS)** de la carte (qui possède son propre régulateur 3,3 V interne), soit un petit régulateur LDO 3,3 V.
+* **Ampli-ops basse tension :** Utiliser des **MCP6002** (Rail-to-Rail, 1,8 V–6 V) plutôt que des TL072 (qui exigent ≥ 7 V).
+* **Logique Sub-oscillateur :** Utiliser un **74HC74** (2 V–6 V) plutôt qu'un CD4013 pour diviser l'onde carrée par 2 à basse tension.
+* **Masse virtuelle (`Vbat / 2`) :** Tous les étages analogiques sont polarisés autour de la demi-tension des piles via un pont diviseur (2 × 10 kΩ + condensateur de découplage 10 µF).
